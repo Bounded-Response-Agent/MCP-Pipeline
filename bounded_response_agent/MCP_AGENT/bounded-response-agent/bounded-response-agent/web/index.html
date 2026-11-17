@@ -13,20 +13,48 @@
   <div class="scope"><span class="dot"></span><div>Local operator console<small>Isolated exercise environment</small></div></div>
 </aside>
 <main id="incident">
-  <header><span class="crumb">OPERATIONS / ACTIVE CASE</span><div class="buttons"><button id="switch-case" type="button" hidden>Switch incident</button><button id="refresh">↻ Refresh</button></div></header>
+  <header><span class="crumb" id="signed-in-label">BOUNDED RESPONSE AGENT</span><div class="buttons"><button id="sign-out" type="button" hidden>Sign out</button><button id="switch-case" type="button" hidden>Switch incident</button><button id="refresh">↻ Refresh</button></div></header>
   <section class="hero">
     <div class="eyebrow"><span id="mode" class="pill">Connecting</span> <span id="case">CASE WORKSPACE</span></div>
     <h1 id="case-title">No active incident</h1>
     <p id="summary">Select an environment and an incident to begin.</p>
   </section>
   <div id="message" role="status" aria-live="polite"></div>
-  <section class="panel" id="case-picker">
+  <section class="panel" id="access-panel" hidden>
+    <h2>Sign in</h2><p>Each account has its own permissions. Reporter accounts cannot access investigation data or response controls.</p>
+    <form id="sign-in-form" class="form-grid">
+      <label>Account<select name="identity"><option value="soc-watch">SOC watch — operator</option><option value="ot-watch">OT watch — service owner</option><option value="reporter">Reporter — staff member</option></select></label>
+      <label>Passphrase<input name="passphrase" type="password" maxlength="256" required autocomplete="current-password"></label>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </section>
+  <section class="panel" id="access-setup" hidden>
+    <h2>Create the three demo accounts</h2><p>Local class-demo accounts. Choose a different passphrase of 12–256 characters for each person. Account setup is available only before the first accounts are created.</p>
+    <form id="accounts-form"><div class="form-grid">
+      <label>SOC watch passphrase<input name="soc" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
+      <label>Service owner passphrase<input name="ot" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
+      <label>Reporter passphrase<input name="reporter" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
+    </div><button type="submit" class="primary">Create accounts</button></form>
+  </section>
+  <section class="panel" id="reporter-workspace" hidden>
+    <h2>Report a security concern</h2><p>Describe what you observed. A SOC operator will review the report before deciding whether a response is needed.</p>
+    <form id="staff-report-form">
+      <div class="form-grid"><label>Environment<select name="profile" id="report-profile" required></select></label><label>Affected device<select name="asset" id="report-asset" required></select></label></div>
+      <label>Short title<input name="title" maxlength="140" required placeholder="Unexpected behavior on my workstation"></label>
+      <label>What happened?<textarea name="description" rows="3" maxlength="2000" required placeholder="Include what you noticed and when. Do not enter passwords or API keys."></textarea></label>
+      <button class="primary" type="submit">Submit concern</button>
+    </form>
+    <h3>Your reports</h3><div id="my-reports" aria-live="polite"></div>
+  </section>
+  <section class="panel" id="case-picker" hidden>
     <div class="sectionhead"><div><div class="kicker">WORKSPACE</div><h2>Open an incident</h2></div></div>
     <form id="case-form" class="form-grid">
       <label>Environment <select id="case-environment"></select></label>
       <label>Incident <select id="case-selection" name="case" required></select></label>
       <button type="submit" class="primary">Open incident</button>
     </form>
+    <section class="intake" id="staff-intake"><h3>Staff reports</h3><p>Staff statements require review. Linking a report does not add verified threat evidence.</p><div id="staff-report-queue"></div></section>
+    <details id="reporter-migration" hidden><summary>Add the reporter account to this installation</summary><form id="reporter-account-form"><label>New reporter passphrase<input type="password" name="passphrase" minlength="12" maxlength="256" autocomplete="new-password" required></label><button type="submit">Create reporter account</button></form></details>
     <section class="intake" aria-label="Incident intake">
       <div class="sectionhead"><h3>Incident intake</h3><button type="button" id="scan-intake" hidden>Check Suricata alerts</button></div>
       <div id="intake-queue"></div>
@@ -38,6 +66,15 @@
     </details>
   </section>
   <div id="case-content" hidden>
+  <section class="panel workflow-panel" id="workflow-panel">
+    <div class="sectionhead"><div><div class="kicker">INCIDENT WORKFLOW</div><h2 id="workflow-title">Needs review</h2><small id="workflow-owner">Unassigned</small></div><div id="workflow-actions" class="buttons"></div></div>
+    <p id="workflow-help"></p>
+    <details id="workflow-details"><summary>Recovery, reports, and case history</summary>
+      <div id="linked-reports"></div><div id="workflow-risk"></div><div id="recovery-tasks"></div>
+      <form id="recovery-task-form" hidden><div class="form-grid"><label>Manual recovery task<input name="title" maxlength="300" required></label><label>Assigned to<select name="assignee"><option value="soc-watch">SOC watch</option><option value="ot-watch">Service owner</option></select></label></div><button type="submit">Add task</button></form>
+      <div id="workflow-confirmation"></div><div id="workflow-events"></div>
+    </details>
+  </section>
   <section class="metrics" aria-label="Observed outcomes">
     <article><small id="health-label">PROTECTED SERVICE</small><strong id="health">—</strong><span id="gap">Awaiting observation</span></article>
     <article><small>MONITORING SOURCE</small><strong id="source">—</strong><span id="source-label">Service source</span></article>
@@ -54,19 +91,12 @@
         <label>Course gateway API key <input name="key" type="password" required autocomplete="off"></label>
       </div><div class="buttons"><button type="submit">Set up gateway</button><button type="button" id="ai-disconnect">Clear key</button></div></form>
     </details>
-    <details id="operator-setup"><summary>Set up operator identities</summary>
-      <p>Use two different passphrases of at least 12 characters.</p>
-      <form id="operator-config"><div class="form-grid">
-        <label>SOC watch passphrase <input name="soc" type="password" required minlength="12" autocomplete="new-password"></label>
-        <label>OT supervisor passphrase <input name="ot" type="password" required minlength="12" autocomplete="new-password"></label>
-      </div><button type="submit">Create operator identities</button></form>
-    </details>
     </details>
     <div id="conversation" class="conversation" role="log" aria-label="Incident conversation" aria-live="polite"></div>
     <form id="ai-prompt">
       <label>Message the assistant <textarea name="goal" maxlength="4000" rows="3" required placeholder="Compare containment options and explain which best preserves the protected service."></textarea></label>
       <div class="composer-actions">
-        <label>Mode <select name="mode"><option value="recommend">Recommend only</option><option value="containment">Request containment</option></select></label>
+        <label>Mode <select name="mode"><option value="recommend">Recommend only</option><option value="containment">Approve each action</option><option value="autonomous">Autonomous within approved plan</option></select></label>
         <button type="submit" class="primary">Send</button>
       </div>
     </form>
@@ -75,6 +105,7 @@
   <section class="panel decision-panel" id="approvals">
     <div class="sectionhead"><div><div class="kicker">DECISION</div><h2>Response and approvals</h2></div></div>
     <div id="recommendation"></div>
+    <div id="response-plans"></div>
     <div id="ai-approval"></div>
     <div id="action-activity"></div>
     <details id="approval-history"><summary id="approval-summary">All approvals and execution results</summary><div id="queue"></div></details>
@@ -100,5 +131,13 @@
   <label>Decision note <textarea name="note" rows="2"></textarea></label>
   <div id="decision-error" role="status"></div>
   <footer><button type="button" id="cancel">Cancel</button><button type="submit" class="primary">Confirm</button></footer>
+</form></dialog>
+<dialog id="workflow-dialog"><form id="workflow-form">
+  <h2 id="workflow-dialog-title">Update incident</h2><p id="workflow-dialog-help"></p>
+  <label>Note / manual result<textarea name="note" maxlength="1200" rows="3" required></textarea></label>
+  <label id="risk-field" hidden>Remaining risk and follow-up<textarea name="residual_risk" maxlength="1200" rows="2"></textarea></label>
+  <label id="control-review-field" hidden>Retained controls: owner and next review<textarea name="control_review" maxlength="1200" rows="2" placeholder="SOC watch retains the containment rules; review tomorrow at 09:00."></textarea></label>
+  <label id="reporter-update-field" hidden>Update for the reporter<textarea name="reporter_update" maxlength="600" rows="2" placeholder="The reported concern was reviewed and containment was verified. Follow the service owner's instructions."></textarea></label>
+  <div id="workflow-error" role="status"></div><footer><button id="workflow-cancel" type="button">Cancel</button><button class="primary" type="submit">Record update</button></footer>
 </form></dialog>
 </body></html>

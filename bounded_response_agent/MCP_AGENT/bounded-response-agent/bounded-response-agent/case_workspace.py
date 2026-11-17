@@ -10,10 +10,13 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from approvals import ApprovalService
+from response_plans import ResponsePlans
 from browser_agent import BrowserAgent
+from desktop_runtime import worker_command
 from lab_backend import load_lab
 from profiles import PROFILES, profile_path, validate_case
 from response_logic import ResponseError, Scenario
+from incident_workflow import IncidentWorkflow
 
 ROOT = Path(__file__).resolve().parent
 
@@ -23,8 +26,10 @@ class CaseWorkspace:
         self.key = key
         self.scenario = scenario
         self.service = ApprovalService(scenario, state_dir)
+        self.plans = ResponsePlans(self.service)
         self.case_file = case_file
         self.live = live
+        self.workflow = IncidentWorkflow(self)
         self.task = None
 
     def summary(self):
@@ -48,7 +53,8 @@ class CaseWorkspace:
                "BRA_LAB_CONFIG": os.environ["BRA_LAB_CONFIG"] if self.live else "",
                "BRA_STATE_DIR": str(self.service.dir.resolve()),
                "BRA_SIM_FAULT": "" if self.live else os.environ.get("BRA_SIM_FAULT", "")}
-        params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "server.py")], env=env)
+        command = worker_command("--mcp-server")
+        params = StdioServerParameters(command=command[0], args=command[1:], env=env)
         try:
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:

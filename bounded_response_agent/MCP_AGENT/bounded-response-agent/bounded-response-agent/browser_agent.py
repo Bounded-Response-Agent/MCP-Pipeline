@@ -49,7 +49,7 @@ class BrowserAgent:
             raise ResponseError("Configure your course gateway API key first.")
         if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
             raise ResponseError("Enter a prompt of 1–4000 characters.")
-        if mode not in ("recommend", "containment"):
+        if mode not in ("recommend", "containment", "autonomous"):
             raise ResponseError("Choose a supported AI run mode.")
         if self.settings.key in goal:
             raise ResponseError("Enter the API key in Settings and remove it from the message.")
@@ -78,13 +78,13 @@ class BrowserAgent:
 
         def notify(event):
             run["events"].append(event)
-            if event["kind"] == "approval":
+            if event["kind"] in ("approval", "plan_approval"):
                 self.conversation.save(run)
 
         try:
-            result = await run_session(self.session, run["goal"], run["mode"] == "containment",
+            result = await run_session(self.session, run["goal"], run["mode"] in ("containment", "autonomous"),
                                        complete, notify=notify, scoped_approvals=True, max_turns=20,
-                                       history=context)
+                                       history=context, autonomous=run["mode"] == "autonomous")
             run["status"] = result["status"]
             run["answer"] = result["final_answer"]
         except RuntimeError as exc:

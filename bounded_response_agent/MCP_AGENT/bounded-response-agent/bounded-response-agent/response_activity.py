@@ -6,7 +6,9 @@ def response_activity(events):
     stage_names = {
         "approval_requested": "Awaiting approval",
         "approval_approved": "Approved",
+        "approval_delegated": "Authorized by response plan",
         "approval_denied": "Denied",
+        "approval_revoked": "Approval withdrawn",
         "approval_expired": "Expired",
         "execution_blocked": "Execution blocked",
         "action_started": "Executing",
@@ -37,6 +39,8 @@ def response_activity(events):
         for field in ("action", "target", "execution_id", "required_role"):
             if entry.get(field):
                 action[field] = entry[field]
+        if name == "approval_delegated":
+            action["operator"] = entry["operator"]["name"] + ":" + entry["operator"]["role"]
         if name in ("approval_approved", "approval_denied"):
             action["operator"] = entry["actor"].removeprefix("operator:")
         label = stage_names.get(name)

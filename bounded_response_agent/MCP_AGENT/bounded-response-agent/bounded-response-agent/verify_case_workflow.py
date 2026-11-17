@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import http.cookiejar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -28,7 +29,22 @@ class Gateway(BaseHTTPRequestHandler):
         tool = None
         latest_prompt = [entry["content"] for entry in data["messages"] if entry["role"] == "user"][-1]
         is_followup = latest_prompt == "Can you explain your earlier recommendation?"
-        if is_followup:
+        if latest_prompt == "Run autonomously.":
+            assert "request_response_plan" in names and "execute_plan_action" in names
+            assert not names.intersection({"request_operator_approval", "execute_approved_action", "rollback_action"})
+            if not results:
+                tool, args = "request_response_plan", {"rationale": "Contain remaining attack paths safely.", "max_changes": 4}
+            else:
+                plan = json.loads(json.loads(results[-1]["content"])["result"])
+                if plan["status"] == "pending":
+                    tool, args = "wait_for_response_plan", {"plan_id": plan["plan_id"]}
+                elif plan["status"] in ("approved", "running"):
+                    item = plan["next_options"][0]
+                    tool, args = "execute_plan_action", {"plan_id": plan["plan_id"], "action": item["action"],
+                                                        "target": item["target"]}
+                else:
+                    assert plan["status"] == "completed", plan
+        elif is_followup:
             assert "Request F004 containment." in [entry["content"] for entry in data["messages"] if entry["role"] == "user"]
             assert any(entry["role"] == "assistant" and entry["content"] == "Scripted completion verified."
                        for entry in data["messages"])
@@ -89,6 +105,7 @@ def main():
         base = f"http://127.0.0.1:{port}"
         token = None
         scope = ""
+        browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         def call(path, data=None, *, forbidden=False, auth=True):
             headers = {"Content-Type": "application/json"}
             if token and auth:
@@ -96,7 +113,7 @@ def main():
                 headers["X-Case-Scope"] = scope
             request = urllib.request.Request(base + path, json.dumps(data).encode() if data is not None else None, headers)
             try:
-                with urllib.request.urlopen(request, timeout=15) as response:
+                with browser.open(request, timeout=15) as response:
                     body = json.load(response)
                 assert not forbidden
                 assert key not in json.dumps(body)
@@ -122,6 +139,8 @@ def main():
                 except urllib.error.URLError:
                     time.sleep(0.3)
             assert token
+            call("/api/provision-operators", {"soc": "test password one", "ot": "test password two", "reporter": "test password three"})
+            call("/api/login", {"identity": "soc-watch", "passphrase": "test password one"})
             idle = call("/api/dashboard")
             assert idle["active_case"] is None
             call("/api/ai-run", {"goal": "no case", "mode": "recommend"}, forbidden=True)
@@ -129,9 +148,9 @@ def main():
             commerce = next(case for case in idle["cases"] if case["profile"] == "enterprise")
             call("/api/select-case", {"case": shipboard["key"]})
             scope = call("/api/dashboard")["scope"]
+            call("/api/workflow", {"operation": "claim", "note": "Reviewing the shipboard incident."})
             call("/api/ai-configure", {"model": "gpt-oss-120b", "key": key}, forbidden=True, auth=False)
             call("/api/ai-configure", {"model": "gpt-oss-120b", "key": key})
-            call("/api/provision-operators", {"soc": "test password one", "ot": "test password two"})
             call("/api/ai-run", {"goal": "Read findings.", "mode": "recommend"})
             read = wait(lambda info: info["run"]["status"] != "running")
             assert read["run"]["status"] == "completed", read
@@ -164,6 +183,7 @@ def main():
             assert call("/api/ai")["history"] == []
             call("/api/request", action, forbidden=True)  # old case scope
             scope = data["scope"]
+            call("/api/workflow", {"operation": "claim", "note": "Reviewing the enterprise incident."})
             call("/api/execute", {"approval_id": aid}, forbidden=True)  # old ID with current scope
             request = {"action": "block_network_flow", "target": "WEB004", "rationale": "Contain suspicious egress."}
             pending = call("/api/request", request)
@@ -206,6 +226,7 @@ def main():
                 except urllib.error.URLError:
                     time.sleep(0.3)
             assert token
+            call("/api/login", {"identity": "soc-watch", "passphrase": "test password one"})
             call("/api/select-case", {"case": shipboard["key"]})
             scope = call("/api/dashboard")["scope"]
             restored = call("/api/ai")
@@ -221,6 +242,22 @@ def main():
             assert "test password one" not in json.dumps(exported)
             assert not any("WEB004" in turn["goal"] for turn in exported["turns"])
             print("PASS persistent thread after restart, follow-up context, case isolation, and fresh approval scope")
+            call("/api/ai-run", {"goal": "Run autonomously.", "mode": "autonomous"})
+            pending = wait(lambda info: any(e["kind"] == "plan_approval" for e in info["run"]["events"]))
+            plan = next(e["plan"] for e in pending["run"]["events"] if e["kind"] == "plan_approval")
+            plan_id = plan["plan_id"]
+            call("/api/plan-approve", {"plan_id": plan_id, "identity": "soc-watch", "passphrase": "wrong"},
+                 forbidden=True)
+            call("/api/select-case", {"case": commerce["key"]}, forbidden=True)
+            call("/api/plan-approve", {"plan_id": plan_id, "identity": "soc-watch", "passphrase": "test password one"})
+            finished = wait(lambda info: info["run"]["status"] != "running")
+            assert finished["run"]["status"] == "completed", finished
+            response_plan = call("/api/plans")["plans"][-1]
+            assert response_plan["status"] == "completed"
+            assert len(response_plan["steps"]) == 3  # F004 was already blocked in an earlier run.
+            assert all(step["result"]["verification"]["verified"] for step in response_plan["steps"])
+            assert all(step["action"] != "isolate_endpoint" for step in response_plan["steps"])
+            print("PASS browser AI autonomy, one authenticated plan approval, adaptive steps and early stop")
         finally:
             app.terminate()
             app.wait(timeout=10)

@@ -1,3 +1,17 @@
+# Bounded Response Agent
+
+The current class project is a Windows desktop application and MCP-backed response console for controlled shipboard and enterprise exercises. It supports staff reports, separate reporter/SOC/service-owner accounts, incident ownership, human-approved autonomous containment, verification, scoped recovery, and guarded incident closure.
+
+- [Current application source and setup](bounded_response_agent/MCP_AGENT/bounded-response-agent/bounded-response-agent/README.md)
+- [Complete intake-to-closure class demo](bounded_response_agent/MCP_AGENT/bounded-response-agent/bounded-response-agent/CLASS_DEMO.md)
+- [Windows desktop setup and build instructions](bounded_response_agent/MCP_AGENT/bounded-response-agent/bounded-response-agent/DESKTOP.md)
+
+The application uses an AI API gateway and a real MCP server. Its isolated live lab integrates Suricata, Open Policy Agent, firewall controls, Keycloak, and Prometheus. Simulator mode is available for rehearsal. Local API keys, account credentials, incident records, and generated desktop binaries are excluded from this repository.
+
+The original MCP Python SDK reference tree is retained below and elsewhere in this repository. The application links above identify the current demo.
+
+---
+
 # MCP Python SDK
 
 <div align="center">

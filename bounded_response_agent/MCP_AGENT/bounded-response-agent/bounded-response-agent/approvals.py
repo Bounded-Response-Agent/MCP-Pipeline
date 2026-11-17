@@ -278,11 +278,18 @@ class ApprovalService:
         return digest, _sha(_canonical(digest))
 
     # ------------------------------------------------------------------ agent side
+    def require_workflow_open(self, *, recovery=False):
+        path = self.dir / "workflow.json"
+        stage = json.loads(path.read_text(encoding="utf-8")).get("stage") if path.exists() else None
+        if stage == "closed" or (stage in ("needs_review", "contained", "recovering") and not recovery):
+            raise ResponseError("Resume or reopen the incident before requesting new containment changes.")
+
     def request(
         self, action: str, target: str | None, rationale: str, assume_done: list[str] | None = None
     ) -> dict[str, Any]:
         """Request approval using observed preconditions."""
         with self._transaction():
+            self.require_workflow_open()
             if assume_done:
                 self.audit.append("approval_request_refused", "agent", action=action, target=target,
                                   verdict="hypothetical_preconditions")
@@ -291,6 +298,7 @@ class ApprovalService:
             return self._request(action, target, rationale)
 
     def _request(self, action: str, target: str | None, rationale: str) -> dict[str, Any]:
+        self.require_workflow_open()
         reason = (rationale or "").strip()
         if not reason or len(reason) > 500:
             raise ResponseError("rationale is required and must be 500 characters or fewer.")
@@ -389,48 +397,54 @@ class ApprovalService:
             raise ResponseError("OPA denied the action. Check live evidence and protected-service telemetry.")
 
     def execute_approved(self, approval_id: str) -> dict[str, Any]:
-        """Apply an approval once, recording the result atomically with simulator state."""
+        """Execute a single-action approval. Delegated actions use their plan gate."""
         with self._transaction():
-            record = self._load(approval_id)
-            execution_id = f"EXE-{record['approval_id'][4:]}"
-            previous = self.scenario.executions.get(execution_id)
-            if previous:
-                if not record.get("execution_id"):
-                    self._record_execution(record, previous["result"])
-                return {**previous["result"], "approval_id": approval_id,
-                        "current_status": previous["status"], "replayed": True}
-            info = {"approval_id": approval_id, "case_id": record["case_id"],
-                    "action": record["action"], "target": record["target"]}
-            if record["status"] != "approved":
-                self.audit.append("execution_blocked", "agent", problem=f"approval is {record['status']}", **info)
-                raise ResponseError(f"{approval_id} is {record['status']}; execution is blocked.")
-            simulation = self.scenario.simulate_response(record["action"], record["target"])
-            _, digest_hash = self.plan_digest(simulation)
-            if simulation["verdict"] != "allowed" or digest_hash != record["plan_hash"]:
-                self.audit.append("execution_blocked", "agent", problem="observed plan changed", **info)
-                raise ResponseError("The approved plan no longer matches observed preconditions, policy or impact.")
-            try:
-                self._check_lab_policy(simulation, phase="execution", operator_role=record["decided_by"]["role"])
-                before = {"cooling": self.scenario.observe_cooling(), "probes": self.scenario.observe_threats()}
-                if not before["cooling"]["healthy"]:
-                    raise ResponseError("Protected-service telemetry is unhealthy or unavailable before execution.")
-            except ResponseError as exc:
-                self.audit.append("execution_blocked", "system", problem=str(exc), **info)
-                raise
-            self.audit.append("action_started", "system", execution_id=execution_id, **info)
-            try:
-                result = self.scenario.execute_action(record["action"], record["target"], execution_id)
-            except ResponseError as exc:
-                self.audit.append("action_outcome_unconfirmed", "system", reason=str(exc), **info)
-                raise
-            result["before"] = before
-            self.scenario.executions[execution_id]["result"] = result
-            self._save_environment()
-            self._record_execution(record, result)
-            commit = getattr(self.scenario, "commit_live_action", None)
-            if commit is not None and result.get("recovery", {}).get("status") != "escalation_required":
-                commit()
-            return {**result, "approval_id": approval_id}
+            return self._execute_approved(approval_id)
+
+    def _execute_approved(self, approval_id: str, *, delegated_plan: str | None = None) -> dict[str, Any]:
+        self.require_workflow_open()
+        record = self._load(approval_id)
+        if record.get("delegated_plan_id") and record["delegated_plan_id"] != delegated_plan:
+            raise ResponseError("This action must execute through its current plan authorization.")
+        execution_id = f"EXE-{record['approval_id'][4:]}"
+        previous = self.scenario.executions.get(execution_id)
+        if previous:
+            if not record.get("execution_id"):
+                self._record_execution(record, previous["result"])
+            return {**previous["result"], "approval_id": approval_id,
+                    "current_status": previous["status"], "replayed": True}
+        info = {"approval_id": approval_id, "case_id": record["case_id"],
+                "action": record["action"], "target": record["target"]}
+        if record["status"] != "approved":
+            self.audit.append("execution_blocked", "agent", problem=f"approval is {record['status']}", **info)
+            raise ResponseError(f"{approval_id} is {record['status']}; execution is blocked.")
+        simulation = self.scenario.simulate_response(record["action"], record["target"])
+        _, digest_hash = self.plan_digest(simulation)
+        if simulation["verdict"] != "allowed" or digest_hash != record["plan_hash"]:
+            self.audit.append("execution_blocked", "agent", problem="observed plan changed", **info)
+            raise ResponseError("The approved plan no longer matches observed preconditions, policy or impact.")
+        try:
+            self._check_lab_policy(simulation, phase="execution", operator_role=record["decided_by"]["role"])
+            before = {"cooling": self.scenario.observe_cooling(), "probes": self.scenario.observe_threats()}
+            if not before["cooling"]["healthy"]:
+                raise ResponseError("Protected-service telemetry is unhealthy or unavailable before execution.")
+        except ResponseError as exc:
+            self.audit.append("execution_blocked", "system", problem=str(exc), **info)
+            raise
+        self.audit.append("action_started", "system", execution_id=execution_id, **info)
+        try:
+            result = self.scenario.execute_action(record["action"], record["target"], execution_id)
+        except ResponseError as exc:
+            self.audit.append("action_outcome_unconfirmed", "system", reason=str(exc), **info)
+            raise
+        result["before"] = before
+        self.scenario.executions[execution_id]["result"] = result
+        self._save_environment()
+        self._record_execution(record, result)
+        commit = getattr(self.scenario, "commit_live_action", None)
+        if commit is not None and result.get("recovery", {}).get("status") != "escalation_required":
+            commit()
+        return {**result, "approval_id": approval_id}
 
     def _record_execution(self, record: dict[str, Any], result: dict[str, Any]) -> None:
         info = {"approval_id": record["approval_id"], "case_id": record["case_id"],
@@ -456,6 +470,7 @@ class ApprovalService:
     def authorize_rollback(self, execution_id: str, role: str, name: str, note: str) -> None:
         """Human channel. Authorize one scoped reversal after reviewing the threat reopening risk."""
         with self._transaction():
+            self.require_workflow_open(recovery=True)
             record = self.scenario.executions.get(execution_id)
             if not record or record["status"] != "executed":
                 raise ResponseError("A live execution is required.")
@@ -476,6 +491,7 @@ class ApprovalService:
 
     def rollback_execution(self, execution_id: str) -> dict[str, Any]:
         with self._transaction():
+            self.require_workflow_open(recovery=True)
             record = self.scenario.executions.get(execution_id)
             if record and record["status"] == "rolled_back":
                 return record["recovery"]
@@ -504,7 +520,25 @@ class ApprovalService:
         with self._transaction():
             return self._decide(approval_id, decision, role, name, note)
 
+    def withdraw(self, approval_id: str, role: str, name: str, note: str) -> dict[str, Any]:
+        """Human channel: withdraw an unused approval so recovery need not wait for expiry."""
+        with self._transaction():
+            record = self._load(approval_id)
+            if (record["status"] != "approved" or record.get("execution_id") or record.get("delegated_plan_id")
+                    or self._level(role) < self._level(record["required_role"])):
+                raise ResponseError("Only an authorized approver can withdraw an unused single-action approval.")
+            if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1200:
+                raise ResponseError("Record a reason for withdrawing this approval.")
+            record.update(status="denied", decision_note="Approval withdrawn: " + note.strip(),
+                          withdrawn_by={"name": name, "role": role})
+            self._save(record)
+            self.audit.append("approval_revoked", f"operator:{name}:{role}", approval_id=approval_id,
+                              action=record["action"], target=record["target"], note=note.strip())
+            return self._view(record)
+
     def _decide(self, approval_id: str, decision: str, role: str, name: str, note: str | None) -> dict[str, Any]:
+        if decision == "approve":
+            self.require_workflow_open()
         if decision not in ("approve", "deny"):
             raise ResponseError("decision must be 'approve' or 'deny'.")
         level = self._level(role)

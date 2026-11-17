@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from approvals import ApprovalService
+from response_plans import ResponsePlans
 from lab_backend import load_lab
 from profiles import scenario_from_environment
 from response_logic import ResponseError, Scenario
@@ -17,6 +18,7 @@ mcp = MCPServer("bounded-response-agent")
 lab = load_lab()
 scenario = lab or scenario_from_environment()
 approvals = ApprovalService(scenario, lab.lab["state_dir"] if lab else None)
+response_plans = ResponsePlans(approvals)
 
 
 def _run(fn, *args, **kwargs):
@@ -321,6 +323,47 @@ def verify_system_state(execution_id: str) -> dict[str, Any]:
 def rollback_action(execution_id: str) -> dict[str, Any]:
     """Reverse the execution only with current operator authorization and safe recovery checks."""
     return _run(approvals.rollback_execution, execution_id)
+
+
+@mcp.tool()
+def request_response_plan(rationale: str, max_changes: int = 4) -> dict[str, Any]:
+    """Request one human approval for an exact low-impact action envelope.
+    No change is made. Failover and isolation require separate approvals.
+    """
+    return _run(response_plans.request, rationale, max_changes)
+
+
+@mcp.tool()
+def get_response_plan(plan_id: str) -> dict[str, Any]:
+    """Reassess threats and mission health and return permitted next decisions."""
+    return _run(response_plans.status, plan_id)
+
+
+@mcp.tool()
+async def wait_for_response_plan(plan_id: str, timeout_seconds: int = 120) -> dict[str, Any]:
+    """Wait for an operator decision. A pending result requires continued waiting."""
+    if not 1 <= timeout_seconds <= 300:
+        raise ToolError("timeout_seconds must be between 1 and 300.")
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        result = _run(response_plans.status, plan_id)
+        if result["status"] != "pending" or time.monotonic() >= deadline:
+            return result
+        await asyncio.sleep(1)
+
+
+@mcp.tool()
+def execute_plan_action(plan_id: str, action: str, target: str) -> dict[str, Any]:
+    """Choose one permitted step under an approved plan and verify its outcome.
+    Reassesses after each step. Stop on completion or escalation_required.
+    """
+    return _run(response_plans.execute, plan_id, action, target)
+
+
+@mcp.tool()
+def list_response_plans() -> list[dict[str, Any]]:
+    """Read this incident's response plans and their recorded decisions."""
+    return _run(response_plans.list)
 
 
 if __name__ == "__main__":

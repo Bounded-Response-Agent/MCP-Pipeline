@@ -52,7 +52,7 @@ def configured_labs():
 
 def ready():
     try:
-        with urllib.request.urlopen(URL + "/api/ai", timeout=1) as response:
+        with urllib.request.urlopen(URL + "/api/dashboard", timeout=1) as response:
             body = json.load(response)
             return "configured" in body and "operators_ready" in body
     except (OSError, ValueError):

@@ -10,6 +10,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import http.cookiejar
 from pathlib import Path
 
 from lab_backend import LabScenario
@@ -35,6 +36,7 @@ def run(config, port):
         try:
             token = None
             scope = None
+            browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
             def call(path, data=None, *, error=False):
                 headers = {"Content-Type": "application/json"}
@@ -43,7 +45,7 @@ def run(config, port):
                     headers["X-Case-Scope"] = scope
                 body = json.dumps(data).encode() if data is not None else None
                 try:
-                    with urllib.request.urlopen(urllib.request.Request(base + path, body, headers), timeout=100) as r:
+                    with browser.open(urllib.request.Request(base + path, body, headers), timeout=100) as r:
                         result = json.load(r)
                     assert not error, (path, result)
                 except urllib.error.HTTPError as exc:
@@ -65,6 +67,7 @@ def run(config, port):
                     if time.monotonic() > deadline:
                         raise
                     time.sleep(0.5)
+            call("/api/login", {"identity": "soc-watch", "passphrase": passwords["soc-watch"]})
             enterprise = lab.profile["id"] == "enterprise"
             steps = [("block_network_flow", "WEB004"), ("disable_account", "checkout-support")] if enterprise else STEPS
             for target in lab.flow_ports:
@@ -83,6 +86,7 @@ def run(config, port):
             call("/api/select-case", {"case": "live"})
             initial = call("/api/dashboard")
             scope = initial["scope"]
+            call("/api/workflow", {"operation": "claim", "note": "Reviewing live lab evidence and mission dependencies."})
             assert initial["intake"][0]["status"] == "Opened"
             assert initial["approvals"]["result"] == []
             assert initial["environment"]["mode"] == "live lab"
@@ -94,7 +98,10 @@ def run(config, port):
                 return call("/api/request", {"action": action, "target": target, "rationale": "Reviewed lab containment and mission dependencies."}, error=error)
 
             def decision(operation, identity, **fields):
-                return call("/api/" + operation, {"identity": identity, "passphrase": passwords[identity], **fields})
+                call("/api/login", {"identity": identity, "passphrase": passwords[identity]})
+                result = call("/api/" + operation, {"identity": identity, "passphrase": passwords[identity], **fields})
+                call("/api/login", {"identity": "soc-watch", "passphrase": passwords["soc-watch"]})
+                return result
 
             def apply(action, target, identity="soc-watch", expected="verified"):
                 approved = propose(action, target)

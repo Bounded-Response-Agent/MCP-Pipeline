@@ -22,6 +22,7 @@ from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from desktop_runtime import worker_command
 
 DEFAULT_BASE_URL = "https://128.171.10.83:9443/v1"
 DEFAULT_MODEL = "gpt-oss-120b"
@@ -31,8 +32,8 @@ MODEL_CANDIDATES = [
     "llama-4-scout",
     "muse-glimmer",
 ]
-SERVER_CMD = sys.executable
-SERVER_ARGS = [str(Path(__file__).with_name("server.py"))]
+_server_command = worker_command("--mcp-server")
+SERVER_CMD, SERVER_ARGS = _server_command[0], _server_command[1:]
 SYSTEM_PROMPT = (
     "You are a defensive response agent for the selected simulated environment. "
     "Use findings and compare_response_plans to choose the least disruptive effective plan. "
@@ -142,7 +143,7 @@ def prompt_operator(text: str) -> None:
     print(f"[operator] Review and decide in the separate operator console: show {aid}")
 
 
-async def run_agent(goal: str, execute: bool = False) -> dict[str, Any]:
+async def run_agent(goal: str, execute: bool = False, autonomous: bool = False) -> dict[str, Any]:
     api_key = os.environ.get("LLM_API_KEY")
     if not api_key:
         raise RuntimeError("LLM_API_KEY is not set in the environment.")
@@ -155,7 +156,7 @@ async def run_agent(goal: str, execute: bool = False) -> dict[str, Any]:
         async with ClientSession(read, write) as session:
             await session.initialize()
             return await run_session(session, goal, execute, create_completion_with_retry,
-                                     notify=print_cli_event)
+                                     notify=print_cli_event, autonomous=autonomous)
 
 
 def print_cli_event(event):
@@ -169,14 +170,18 @@ def print_cli_event(event):
         print(f"[model] {event['text']}\n")
 
 
-async def run_session(session, goal, execute, completion, *, notify, scoped_approvals=False, max_turns=None, history=()):
+async def run_session(session, goal, execute, completion, *, notify, scoped_approvals=False, max_turns=None, history=(), autonomous=False):
     discovered = await session.list_tools()
-    mutations = {"request_operator_approval", "execute_approved_action", "rollback_action"}
+    plan_mutations = {"request_response_plan", "execute_plan_action"}
+    mutations = {"request_operator_approval", "execute_approved_action", "rollback_action"} | plan_mutations
     available = [tool for tool in discovered.tools
                  if (execute or tool.name not in mutations)
-                 and (not scoped_approvals or tool.name != "rollback_action")]
+                 and (not scoped_approvals or tool.name != "rollback_action")
+                 and (tool.name not in ({"request_operator_approval", "execute_approved_action", "rollback_action"}
+                                       if autonomous else plan_mutations))]
     allowed = {tool.name for tool in available}
     requested = set()
+    requested_plans = set()
     output = {
         "goal": goal, "server": "bounded-response-agent",
         "discovered_tools": [tool.name for tool in available],
@@ -184,7 +189,19 @@ async def run_session(session, goal, execute, completion, *, notify, scoped_appr
     }
     mode = "Containment requests enabled. Each change still requires separate operator approval." if execute else (
         "Read-only recommendation mode. Do not request approval or execution.")
+    if autonomous:
+        mode = "One operator-approved plan authorizes scoped choices; recheck the plan before each step."
     instructions = SYSTEM_PROMPT + " " + mode
+    if autonomous:
+        instructions += (
+            " AUTONOMOUS WITHIN APPROVED PLAN mode: inspect evidence and mission dependencies. "
+            "Request a response plan once, then wait_for_response_plan. Never approve it yourself. "
+            "After approval, use get_response_plan and select a next_options action via execute_plan_action. "
+            "Explain your choice briefly. Reassess each result and continue without per-action human prompts "
+            "while status is approved or running. Stop if completed, expired, revoked, denied, or "
+            "escalation_required. Ask the OT supervisor for separate authorization if failover or isolation "
+            "is necessary. Do not claim endpoint remediation merely because observed paths are contained.")
+
     if scoped_approvals:
         instructions += (" For a pending request, call wait_for_approval with its ID before execution. "
                          "If the operator denies or the request expires, stop that action. "
@@ -227,12 +244,19 @@ async def run_session(session, goal, execute, completion, *, notify, scoped_appr
                 text, is_error = "Tool is unavailable in this mode.", True
             elif scoped_approvals and name == "execute_approved_action" and arguments.get("approval_id") not in requested:
                 text, is_error = "Execution is limited to approvals requested during this run.", True
+            elif name == "execute_plan_action" and arguments.get("plan_id") not in requested_plans:
+                text, is_error = "This run can only use a response plan it requested.", True
             else:
-                if scoped_approvals and name == "wait_for_approval":
+                if scoped_approvals and name in ("wait_for_approval", "wait_for_response_plan"):
                     arguments = {**arguments, "timeout_seconds": 120}
                 result = await session.call_tool(name, arguments)
                 text = " ".join(c.text for c in result.content if hasattr(c, "text"))
                 is_error = result.is_error
+                if name == "request_response_plan" and not is_error:
+                    data = result.structured_content or json.loads(text)
+                    if data.get("status") == "pending" and data.get("plan_id"):
+                        requested_plans.add(data["plan_id"])
+                        notify({"kind": "plan_approval", "plan": data})
                 if name == "request_operator_approval" and not is_error:
                     data = result.structured_content or json.loads(text)
                     if data.get("status") == "pending" and data.get("approval_id"):
@@ -262,6 +286,7 @@ if __name__ == "__main__":
         help="Write the structured result to this JSON file.",
     )
     parser.add_argument("--execute", action="store_true", help="allow operator-approved containment")
+    parser.add_argument("--autonomous", action="store_true", help="use a human-approved response plan")
     args = parser.parse_args()
 
     if args.input_path and args.goal:
@@ -284,7 +309,7 @@ if __name__ == "__main__":
         goal = args.goal
 
     try:
-        result = asyncio.run(run_agent(goal, args.execute))
+        result = asyncio.run(run_agent(goal, args.execute or args.autonomous, args.autonomous))
         if args.output_path:
             try:
                 with open(args.output_path, "w", encoding="utf-8") as output_file:

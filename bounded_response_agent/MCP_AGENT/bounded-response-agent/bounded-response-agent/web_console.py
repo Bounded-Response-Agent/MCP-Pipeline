@@ -11,14 +11,17 @@ import anyio
 import uvicorn
 from starlette.applications import Starlette
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from case_workspace import CaseCatalog
 from incident_intake import ingest_suricata, queue_entries, review
 from response_activity import response_activity
-from operator_console import authenticate, provision
+from operator_console import authenticate, provision, add_reporter
 from response_logic import ResponseError
+from user_access import Access, COOKIE
+from staff_reports import StaffReports
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -28,6 +31,8 @@ CSRF = secrets.token_urlsafe(32)
 @asynccontextmanager
 async def lifespan(app):
     catalog = app.state.catalog = CaseCatalog()
+    app.state.access = Access()
+    app.state.reports = StaffReports(catalog)
     initial = os.environ.get("BRA_WEB_CASE")
     if initial:
         await select_case(catalog, initial)
@@ -60,8 +65,9 @@ async def select_case(catalog, key):
         if agent.task and not agent.task.done():
             raise ResponseError("Wait for the current AI run to finish before switching incidents.")
         approvals = await call_mcp(catalog.active, "list_approvals", {"status": "pending"})
-        if approvals["result"]:
-            raise ResponseError("Decide pending approvals in this incident before switching.")
+        plans = await call_mcp(catalog.active, "list_response_plans")
+        if approvals["result"] or any(item["status"] in ("pending", "approved", "running") for item in plans["result"]):
+            raise ResponseError("Decide pending approvals or revoke the open response plan before switching.")
         settings = agent.settings
     workspace = catalog.items[key]
     await workspace.connect()
@@ -90,9 +96,14 @@ async def asset(request):
 async def dashboard(request):
     catalog = request.app.state.catalog
     workspace = catalog.active
-    result = {"token": CSRF, "scope": catalog.scope, "active_case": workspace.summary() if workspace else None,
+    user = request.state.user
+    public = {"token": CSRF, "user": user, "accounts_ready": operator_file().exists()}
+    if not user or user["role"] == "reporter":
+        return JSONResponse({**public, "scope": None, "active_case": None, "cases": []}, headers={"Cache-Control": "no-store"})
+    result = {**public, "scope": catalog.scope, "active_case": workspace.summary() if workspace else None,
               "cases": [item.summary() for item in catalog.items.values()],
-              "intake": queue_entries(catalog), "live_intake": "live" in catalog.items}
+              "intake": queue_entries(catalog), "live_intake": "live" in catalog.items,
+              "reporter_ready": "reporter" in json.loads(operator_file().read_text(encoding="utf-8"))}
     if not workspace:
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     calls = {"environment": "get_environment_mode", "findings": "get_investigation_findings",
@@ -103,7 +114,22 @@ async def dashboard(request):
             result[field] = await call_mcp(workspace, tool, {"limit": 20} if field == "audit" else None)
         except ResponseError as exc:
             result[field] = {"error": str(exc)}
+    result["workflow"] = await anyio.to_thread.run_sync(workspace.workflow.view)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+async def reports(request):
+    store = request.app.state.reports
+    return JSONResponse({"reports": await anyio.to_thread.run_sync(store.entries, request.state.user),
+                         "inventory": store.inventory()}, headers={"Cache-Control": "no-store"})
+
+
+async def workflow_status(request):
+    catalog = request.app.state.catalog
+    workspace = catalog.active
+    return JSONResponse({"scope": catalog.scope,
+        "workflow": await anyio.to_thread.run_sync(workspace.workflow.view) if workspace else None},
+        headers={"Cache-Control": "no-store"})
 
 
 async def activity(request):
@@ -147,6 +173,18 @@ async def queue(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def plans_status(request):
+    workspace = request.app.state.catalog.active
+    if not workspace:
+        return JSONResponse({"plans": [], "scope": None})
+    try:
+        plans = await call_mcp(workspace, "list_response_plans")
+        return JSONResponse({"plans": plans["result"], "scope": request.app.state.catalog.scope},
+                            headers={"Cache-Control": "no-store"})
+    except ResponseError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def action(request):
     origin = request.headers.get("origin")
     if (not secrets.compare_digest(request.headers.get("x-operator-token", ""), CSRF)
@@ -163,6 +201,33 @@ async def action(request):
 
 
 async def scoped_action(request, catalog, operation, body):
+    access = request.app.state.access
+    user = request.state.user
+    if operation == "login":
+        session = await anyio.to_thread.run_sync(access.login, operator_file(), body.get("identity"), body.get("passphrase"))
+        access.logout(request)
+        response = JSONResponse({"signed_in": True})
+        response.set_cookie(COOKIE, session, httponly=True, samesite="strict", max_age=1800)
+        return response
+    if operation == "logout":
+        access.logout(request)
+        response = JSONResponse({"signed_in": False})
+        response.delete_cookie(COOKIE)
+        return response
+    if operation == "provision-operators":
+        credentials = operator_file()
+        if credentials.exists():
+            raise ResponseError("Accounts have already been provisioned. Sign in to continue.")
+        await anyio.to_thread.run_sync(provision, credentials,
+            {"soc-watch": body["soc"], "ot-watch": body["ot"], "reporter": body["reporter"]})
+        return JSONResponse({"accounts_ready": True})
+    if operation == "add-reporter":
+        await anyio.to_thread.run_sync(add_reporter, operator_file(), body["passphrase"])
+        return JSONResponse({"reporter_ready": True})
+    if operation == "report-submit":
+        return JSONResponse(await anyio.to_thread.run_sync(request.app.state.reports.submit, body, user), status_code=201)
+    if operation == "report-triage":
+        return JSONResponse(await anyio.to_thread.run_sync(request.app.state.reports.triage, body, user))
     if operation == "select-case":
         if request.headers.get("x-case-scope", "") != (catalog.scope or ""):
             raise ResponseError("The active incident changed. Refresh before continuing.")
@@ -180,6 +245,15 @@ async def scoped_action(request, catalog, operation, body):
     if not workspace or request.headers.get("x-case-scope", "") != catalog.scope:
         raise ResponseError("Open an incident and refresh before continuing.")
     agent = workspace.agent
+    if operation == "workflow":
+        busy = bool(agent.task and not agent.task.done())
+        from functools import partial
+        return JSONResponse(await anyio.to_thread.run_sync(partial(workspace.workflow.change,
+            body["operation"], body, user, busy=busy)))
+    if operation in ("request", "execute", "ai-run") and (operation != "ai-run" or body.get("mode") != "recommend"):
+        record = workspace.workflow.read()
+        if not record["owner"] or record["stage"] != "investigating":
+            raise ResponseError("Take ownership or resume investigation before starting containment.")
     if operation == "ai-configure":
         agent.configure(body["model"], body["key"])
         return JSONResponse({"configured": True, "model": agent.settings.model})
@@ -191,13 +265,6 @@ async def scoped_action(request, catalog, operation, body):
     if operation == "ai-run":
         agent.start(body["goal"], body["mode"], workspace.summary())
         return JSONResponse({"status": "running"}, status_code=202)
-    if operation == "provision-operators":
-        credentials = operator_file()
-        if credentials.exists():
-            raise ResponseError("Operator identities have already been provisioned.")
-        await anyio.to_thread.run_sync(provision, credentials,
-                                       {"soc-watch": body["soc"], "ot-watch": body["ot"]})
-        return JSONResponse({"operators_ready": True})
     tools = {"request": ("request_operator_approval", ("action", "target", "rationale")),
              "execute": ("execute_approved_action", ("approval_id",)),
              "verify": ("verify_system_state", ("execution_id",)),
@@ -205,13 +272,19 @@ async def scoped_action(request, catalog, operation, body):
     if operation in tools:
         tool, fields = tools[operation]
         return JSONResponse(await call_mcp(workspace, tool, {key: body[key] for key in fields}))
-    if operation in ("approve", "deny", "authorize-rollback"):
+    if operation in ("approve", "deny", "revoke-action", "authorize-rollback", "plan-approve", "plan-deny", "plan-revoke"):
         service = workspace.service
         identity = body["identity"]
+        if identity != user["identity"]:
+            raise ResponseError("Sign in as the person making this decision. Account switching cannot elevate the current session.")
         credentials = operator_file()
 
         def decide():
             role = authenticate(credentials, identity, body["passphrase"])
+            if operation.startswith("plan-"):
+                return workspace.plans.decide(body["plan_id"], operation[5:], role, identity)
+            if operation == "revoke-action":
+                return service.withdraw(body["approval_id"], role, identity, body["note"])
             if operation == "authorize-rollback":
                 service.authorize_rollback(body["execution_id"], role, identity, body["note"])
                 return {"status": "rollback_authorized"}
@@ -221,11 +294,59 @@ async def scoped_action(request, catalog, operation, body):
     return JSONResponse({"error": "Unknown operation."}, status_code=404)
 
 
-app = Starlette(routes=[Route("/", index), Route("/assets/{name}", asset),
-                        Route("/api/dashboard", dashboard), Route("/api/ai", agent_status),
-                        Route("/api/conversation", conversation_export), Route("/api/activity", activity), Route("/api/approvals", queue), Route("/api/{operation}", action, methods=["POST"])],
+async def desktop_shutdown(request):
+    expected = os.environ.get("BRA_DESKTOP_TOKEN")
+    if not expected or not secrets.compare_digest(request.headers.get("x-desktop-token", ""), expected):
+        return JSONResponse({"error": "Desktop session required."}, status_code=403)
+    stop = getattr(request.app.state, "desktop_stop", None)
+    if not stop:
+        return JSONResponse({"error": "Desktop backend unavailable."}, status_code=409)
+    stop()
+    return JSONResponse({"status": "closing"})
+
+
+async def desktop_status(request):
+    expected = os.environ.get("BRA_DESKTOP_TOKEN")
+    if not expected or not secrets.compare_digest(request.headers.get("x-desktop-token", ""), expected):
+        return JSONResponse({"error": "Desktop session required."}, status_code=403)
+    workspace = request.app.state.catalog.active
+    return JSONResponse({"running": bool(workspace and workspace.agent.task and not workspace.agent.task.done())})
+
+
+
+app = Starlette(routes=[Route("/", index), Route("/assets/{name}", asset), Route("/api/reports", reports), Route("/api/workflow", workflow_status),
+                        Route("/api/desktop-close", desktop_shutdown, methods=["POST"]), Route("/api/dashboard", dashboard), Route("/api/ai", agent_status),
+                        Route("/api/desktop-status", desktop_status),
+                        Route("/api/conversation", conversation_export), Route("/api/activity", activity), Route("/api/plans", plans_status), Route("/api/approvals", queue), Route("/api/{operation}", action, methods=["POST"])],
                 lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+
+async def access_boundary(request, call_next):
+    request.state.user = request.app.state.access.user(request)
+    path = request.url.path
+    public = path in ("/api/dashboard", "/api/login", "/api/provision-operators", "/api/desktop-close", "/api/desktop-status")
+    if path.startswith("/api/") and not public:
+        user = request.state.user
+        if not user:
+            return JSONResponse({"error": "Sign in to continue."}, status_code=401)
+        operation = path.removeprefix("/api/")
+        if user["role"] == "reporter":
+            allowed = operation in ("reports", "report-submit", "logout")
+        elif user["role"] == "ot_supervisor" and request.method == "POST":
+            allowed = operation in ("select-case", "verify", "approve", "deny", "revoke-action", "authorize-rollback", "plan-approve",
+                                    "plan-deny", "plan-revoke", "workflow", "logout")
+        else:
+            allowed = True
+        if not allowed:
+            return JSONResponse({"error": "Your role does not permit this operation."}, status_code=403)
+    response = await call_next(request)
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.add_middleware(BaseHTTPMiddleware, dispatch=access_boundary)
 
 
 if __name__ == "__main__":

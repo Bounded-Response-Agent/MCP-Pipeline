@@ -162,7 +162,7 @@ def seed(profile="shipboard"):
     raise RuntimeError("Expected Suricata alerts were not observed.")
 
 
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("start", "seed", "stop"))
     parser.add_argument("--config", type=Path, default=Path("lab-state/config.json"))
@@ -174,3 +174,7 @@ if __name__ == "__main__":
         seed(args.profile)
     else:
         stop()
+
+
+if __name__ == "__main__":
+    main()

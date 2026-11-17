@@ -17,3 +17,9 @@ lab-*/response-state/
 !.env.example
 *-trace.json
 bounded-response-setup.log
+
+# Desktop packaging outputs
+build/
+dist/
+work/
+outputs/

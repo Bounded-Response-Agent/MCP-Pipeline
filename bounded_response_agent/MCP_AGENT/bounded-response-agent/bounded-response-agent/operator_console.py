@@ -17,6 +17,7 @@ from response_logic import ResponseError, Scenario
 
 
 OPERATORS = {"soc-watch": "soc_operator", "ot-watch": "ot_supervisor"}
+CONSOLE_USERS = {**OPERATORS, "reporter": "reporter"}
 
 
 def credential(password: str, salt: str) -> str:
@@ -24,14 +25,17 @@ def credential(password: str, salt: str) -> str:
 
 
 def provision(path: Path, passwords: dict[str, str]) -> None:
-    if set(passwords) != OPERATORS.keys() or any(len(password) < 12 for password in passwords.values()):
+    if set(passwords) not in (set(OPERATORS), set(CONSOLE_USERS)) or any(
+        not isinstance(password, str) or not 12 <= len(password) <= 256 for password in passwords.values()
+    ):
         raise ResponseError("Each operator needs a passphrase of at least 12 characters.")
     if len(set(passwords.values())) != len(passwords):
-        raise ResponseError("Use different passphrases for the two roles.")
+        raise ResponseError("Use different passphrases for each account.")
     records = {}
     for identity, password in passwords.items():
         salt = secrets.token_hex(16)
         records[identity] = {"salt": salt, "digest": credential(password, salt)}
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         json.dump(records, file, indent=2)
 
@@ -39,11 +43,29 @@ def provision(path: Path, passwords: dict[str, str]) -> None:
 def authenticate(path: Path, identity: str, password: str) -> str:
     records = json.loads(path.read_text(encoding="utf-8"))
     entry = records.get(identity)
-    if identity not in OPERATORS or not entry or not hmac.compare_digest(
+    if identity not in CONSOLE_USERS or not entry or not isinstance(password, str) or len(password) > 256 or not hmac.compare_digest(
         credential(password, entry["salt"]), entry["digest"]
     ):
         raise ResponseError("Operator authentication failed.")
-    return OPERATORS[identity]
+    return CONSOLE_USERS[identity]
+
+
+def add_reporter(path: Path, password: str) -> None:
+    """An authenticated SOC operator upgrades an existing two-account installation."""
+    from approvals import _file_lock
+    if not isinstance(password, str) or not 12 <= len(password) <= 256:
+        raise ResponseError("Use a reporter passphrase of 12–256 characters.")
+    with _file_lock(path.with_suffix(".lock")):
+        records = json.loads(path.read_text(encoding="utf-8"))
+        if "reporter" in records:
+            raise ResponseError("The reporter account already exists.")
+        if any(hmac.compare_digest(credential(password, row["salt"]), row["digest"]) for row in records.values()):
+            raise ResponseError("Use a different passphrase for the reporter.")
+        salt = secrets.token_hex(16)
+        records["reporter"] = {"salt": salt, "digest": credential(password, salt)}
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(records), encoding="utf-8")
+        os.replace(temporary, path)
 
 
 def read_passphrase(prompt: str) -> str:
