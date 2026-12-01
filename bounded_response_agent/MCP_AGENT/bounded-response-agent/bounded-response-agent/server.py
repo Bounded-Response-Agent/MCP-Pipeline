@@ -192,6 +192,19 @@ def evaluate_investigation_response(
 
 
 @mcp.tool()
+def get_recommendation_brief(case_id: str | None = None) -> dict[str, Any]:
+    """Build a read-only, evidence-grounded brief from the selected case, related flows,
+    matching events, mission dependencies, health snapshots, and policy-gated recommendations.
+    It does not execute or approve changes, or run active hostile-path probes. Policy
+    simulation may query health telemetry through the configured environment.
+
+    Args:
+        case_id: Optional case id for the current environment.
+    """
+    return _run(scenario.get_recommendation_brief, case_id)
+
+
+@mcp.tool()
 def list_response_options(case_id: str | None = None, assume_done: list[str] | None = None) -> dict[str, Any]:
     """Simulate every candidate response for the open case, ranked from least to most
     disruptive, and report which threat findings only a blocked option could address.

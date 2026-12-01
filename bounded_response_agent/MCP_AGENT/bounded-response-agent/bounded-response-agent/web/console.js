@@ -730,7 +730,10 @@ function updateCaseChoices(current) {
   }));
   if ([...select.options].some(option => option.value === previous)) select.value = previous;
 }
-$("case-environment").addEventListener("change", () => updateCaseChoices());
+$("case-environment").addEventListener("change", () => {
+  updateCaseChoices();
+  resetImportPreview();
+});
 $("case-form").addEventListener("submit", async event => {
   event.preventDefault();
   const button = event.currentTarget.querySelector("button");
@@ -740,17 +743,54 @@ $("case-form").addEventListener("submit", async event => {
   } catch (error) { message(error.message, true); }
   finally { button.disabled = false; }
 });
+let importPreviewToken = null;
+function resetImportPreview() {
+  importPreviewToken = null;
+  $("import-preview").textContent = "";
+  $("import-preview-status").textContent = "";
+  $("confirm-import").hidden = true;
+  $("confirm-import").disabled = true;
+}
+$("case-import").elements.file.addEventListener("change", resetImportPreview);
 $("case-import").addEventListener("submit", async event => {
   event.preventDefault();
+  const button = $("preview-import");
+  button.disabled = true;
+  resetImportPreview();
   try {
+    const file = event.currentTarget.elements.file.files[0];
+    if (!file) throw new Error("Choose a CSV flow inventory or JSON SOC handoff.");
+    if (file.size > 1_000_000) throw new Error("Uploads must be no larger than 1 MB.");
     const [profile, mode] = $("case-environment").value.split("|");
-    if (mode !== "simulator") throw new Error("Choose a simulator environment to import a SOC handoff.");
-    const incident = JSON.parse(event.currentTarget.elements.incident.value);
-    const result = await post("import-case", {profile, incident});
+    if (mode !== "simulator") throw new Error("Choose a simulator environment to preview a file.");
+    const result = await post("preview-import", {profile, mode, filename: file.name, content: await file.text()});
+    importPreviewToken = result.preview_token;
+    $("import-preview").textContent = JSON.stringify(result.preview, null, 2);
+    $("import-preview-status").textContent = result.preview.case_ready
+      ? "Review this preview. No case has been saved."
+      : "This file can be reviewed, but it cannot be saved as one case.";
+    $("confirm-import").hidden = !result.preview.case_ready;
+    $("confirm-import").disabled = !result.preview.case_ready;
+  } catch (error) {
+    $("import-preview-status").textContent = error.message;
+    message(error.message, true);
+  } finally { button.disabled = false; }
+});
+$("confirm-import").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  if (!importPreviewToken) return;
+  button.disabled = true;
+  try {
+    const result = await post("create-import-case", {preview_token: importPreviewToken});
+    resetImportPreview();
+    $("case-import").elements.file.value = "";
     await refresh(false);
     $("case-selection").value = result.case;
-    message("Incident imported. Select Open incident to begin.");
-  } catch (error) { message(error.message, true); }
+    message("Reviewed file saved as a simulator case. Select Open incident to begin.");
+  } catch (error) {
+    $("import-preview-status").textContent = error.message;
+    message(error.message, true);
+  } finally { button.disabled = false; }
 });
 
 $("switch-case").addEventListener("click", () => {
@@ -768,6 +808,7 @@ function renderAccess(data) {
   $("access-panel").hidden = Boolean(user) || !data.accounts_ready;
   $("access-setup").hidden = Boolean(user) || data.accounts_ready;
   $("reporter-workspace").hidden = user?.role !== "reporter";
+  $("staff-intake").hidden = user?.role !== "soc_operator";
   $("sign-out").hidden = !user;
   $("signed-in-label").textContent = user ? user.identity + " · " + user.label : "BOUNDED RESPONSE AGENT";
   document.querySelector("nav").hidden = !operator;
@@ -829,6 +870,11 @@ $("staff-report-form").addEventListener("submit", async event => {
 });
 
 async function refreshReports() {
+  if (currentUser?.role === "ot_supervisor") {
+    staffReports = [];
+    $("staff-report-queue").replaceChildren();
+    return;
+  }
   const response = await fetch("/api/reports", {cache: "no-store"});
   if (!response.ok) return;
   const data = await response.json();
@@ -951,7 +997,13 @@ function renderWorkflow(record) {
   $("workflow-risk").replaceChildren();
   if (record.residual_risk) $("workflow-risk").append(el("p", "Remaining risk · " + record.residual_risk));
   if (record.control_review) $("workflow-risk").append(el("p", "Retained controls · " + record.control_review));
+  if (!record.residual_risk && !record.control_review)
+    $("workflow-risk").append(el("p", "Risk and retained-control notes will appear here as the incident advances.", "empty"));
   const tasks = $("recovery-tasks"); tasks.replaceChildren();
+  if (!record.tasks.length)
+    tasks.append(el("p", stage === "recovering"
+      ? "No manual recovery tasks are recorded yet."
+      : "Recovery tasks appear after containment is verified and a SOC operator starts recovery.", "empty"));
   for (const task of record.tasks) {
     const row = el("div", undefined, "row"); const info = el("div");
     info.append(el("strong", task.title), el("small", task.assignee + " · " + (task.done ? "Completed — human confirmation" : "Pending")));
@@ -964,11 +1016,19 @@ function renderWorkflow(record) {
   const confirmation = record.service_confirmation;
   $("workflow-confirmation").replaceChildren(el("p", confirmation
     ? "Service-owner confirmation · " + confirmation.by + " · " + confirmation.note
-    : stage === "recovering" ? "Service-owner confirmation is required." : ""));
+    : stage === "recovering" ? "Service-owner confirmation is required."
+    : "Service-owner confirmation is recorded during recovery.", confirmation ? "" : "empty"));
   const history = $("workflow-events"); history.replaceChildren();
+  if (!record.events.length)
+    history.append(el("p", "No case history yet. Taking ownership or updating the workflow will add entries.", "empty"));
   for (const entry of [...record.events].reverse()) history.append(el("p", entry.at + " · " + entry.actor + " · " + entry.note));
   const linked = $("linked-reports"); linked.replaceChildren();
-  for (const report of staffReports.filter(item => item.case_key === activeCaseKey)) {
+  const linkedReports = staffReports.filter(item => item.case_key === activeCaseKey);
+  if (currentUser?.role === "ot_supervisor")
+    linked.append(el("p", "Staff report details are available to SOC operators only.", "empty"));
+  else if (!linkedReports.length)
+    linked.append(el("p", "Staff reports appear here after submission and SOC links them to this incident. Unreviewed reports are in Staff reports in the case picker.", "empty"));
+  for (const report of linkedReports) {
     linked.append(el("strong", "Staff statement · " + report.id), el("p", report.description),
       el("small", "Unverified report; separate from investigation findings."));
   }

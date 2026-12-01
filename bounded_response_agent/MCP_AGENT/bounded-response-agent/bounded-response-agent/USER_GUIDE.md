@@ -8,7 +8,7 @@ This guide explains how to use the `ot-flow-triage` skill to review the Bounded 
 - For stronger context, the related `data/v2` files: `findings.json`, `events.csv`, `devices.csv`, `accounts.csv`, `functions.csv`, `dependencies.csv`, `health.csv`, and `policy.json`.
 - An assistant that can load the skill at `.github/skills/ot-flow-triage/SKILL.md`.
 
-The v2 files are scenario inputs and reference material. The application README notes that the current server reads the original data files, not `data/v2`; do not assume that supplying these files changes the running application's inventory or policy. `scenario_ground_truth.json` is test-only and must not be used to guide an investigation.
+The v2 files are active simulator scenario data. The shipboard profile loads `data/v2` by default; the enterprise profile loads `data/enterprise`. The server reads the selected files when it starts, so edits to a CSV do not update a running session. This is simulated inventory and telemetry, not a live network feed. `scenario_ground_truth.json` is test-only and must not be used to guide an investigation.
 
 ## Ask for a review
 
@@ -17,6 +17,18 @@ Provide the flow CSV and ask for a read-only assessment. For example:
 > Review `data/v2/flows.csv` as defensive OT incident triage. Use the related findings, mission dependencies, health, and policy files if available. Separate supplied facts from inference, identify mission-critical paths, list evidence needed to validate concerns, and do not execute or recommend unapproved changes.
 
 If you have only the flow file, say so. The skill should describe uncertainty rather than inventing event history, device ownership, or whether a connection succeeded.
+
+## Evidence-grounded incident brief
+
+When connected to the Bounded Response Agent MCP server, ask for a recommendation brief or call `get_recommendation_brief`. It assembles the current case findings, related and mission-critical flows, matching event records, mission dependencies, health snapshots, source timestamps, open questions, and policy-gated response options. It does not run active hostile-path probes or execute actions, though policy simulation may query health telemetry. The timestamps indicate when records were generated; they do not prove that scenario health or event data is current. Event matches use source, destination, and destination port because the event records do not include protocol; a match is correlation, not proof of cause.
+
+Use the brief as evidence for the assistant's explanation, not as approval to act. A `HUMAN_REVIEW` result still needs the required operator, and a `REJECTED` result must not be executed. Check the timestamps and open questions before relying on scenario health or event data.
+
+## Upload a flow CSV or SOC handoff in the console
+
+Sign in as the SOC operator, choose a simulator environment, and open **Review an uploaded file for the simulator**. Select a `.csv` flow inventory or `.json` SOC handoff and choose **Preview file**. The console compares CSV rows with that simulator profile and reports exact matches, differences, unknown flow IDs, and trusted mission-critical dependencies. JSON previews validate the handoff's fields and inventory references.
+
+The preview is read-only: it does not overwrite profile files, create a case, check a live network, or initiate a response. Review the result, then choose **Confirm and create case** if it is appropriate. A CSV-created case records each row as an assessment, not a threat finding; uploaded purpose labels and status values are not proof of compromise. CSV uploads are limited to 1 MB and 1,000 rows for preview, and one case can contain at most 12 uploaded rows. Larger CSVs can still be previewed, but must be split before creating cases.
 
 ## Read the columns
 

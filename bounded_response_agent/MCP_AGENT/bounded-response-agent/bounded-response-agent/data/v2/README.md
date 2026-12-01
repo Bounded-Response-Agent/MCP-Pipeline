@@ -1,7 +1,12 @@
 # Scenario data v2 (shipboard cooling monitoring)
 
-Replaces the toy inventory with a model the response agent can reason about. The original
-`data/*.csv` files are untouched; the current `server.py` still reads those.
+This is the active shipboard simulator profile. `profiles.py` selects `data/v2` for the
+shipboard environment (the default) and `data/enterprise` for the enterprise environment.
+The server loads the selected scenario files at startup; simulator tools use that loaded
+data and the response logic to produce findings, impact checks, and recommendations. The
+read-only `get_recommendation_brief` tool combines those results with flow-linked evidence,
+mission dependencies, and source timestamps. This is scenario data, not a live network feed.
+Restart the server after changing these files.
 
 | File | Role |
 | --- | --- |

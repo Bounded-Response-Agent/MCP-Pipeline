@@ -49,7 +49,7 @@ This extends autonomous decision-making and execution after human authorization.
 
 After account setup and SOC / service-owner sign-in, Bounded Response Agent opens with **No active incident**. Select an environment and incident, then click **Open incident**. The reporter account opens its restricted reporting workspace instead.
 
-For defensive review of the shipboard OT flow inventory, see the [OT Flow Triage User Guide](./USER_GUIDE.md) and the [ot-flow-triage skill](./.github/skills/ot-flow-triage/SKILL.md). The v2 scenario files are reference inputs; the current server does not load `data/v2`.
+For defensive review of the shipboard OT flow inventory, see the [OT Flow Triage User Guide](./USER_GUIDE.md) and the [ot-flow-triage skill](./.github/skills/ot-flow-triage/SKILL.md). The simulator loads the selected profile from its scenario files at startup; the shipboard profile uses `data/v2`.
 
 | Environment | Built-in case | Protected function | Live firewall |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ For defensive review of the shipboard OT flow inventory, see the [OT Flow Triage
 
 The simulator offers both profiles immediately. For a live lab, choose the matching running configuration in the launcher or start a fresh lab for that profile. The configured live workspace appears in the browser picker alongside the simulator profiles. To switch between live profiles, stop the existing lab and start the other profile from the launcher. This preserves the two exercises' separate state and audit records.
 
-The **Import a SOC handoff into the simulator** panel accepts a JSON incident for a selected simulator profile. Use `data/enterprise/sample-soc-handoff.json` as an example. Imports can describe findings and refer to inventory already in the environment. Trusted profile files control policies, mission dependencies, telemetry, and the actuator allowlist. Imports are simulator-only in this release.
+The **Review an uploaded file for the simulator** panel accepts CSV flow inventories and JSON SOC handoffs for a selected simulator profile. It first shows a structured preview; only a separate confirmation saves a case. CSV feedback compares uploaded rows with the selected profile inventory, labels mission-critical dependencies, and treats all uploaded descriptions as unverified. CSV-created cases contain assessment-only findings and cannot authorize response actions. Uploads are limited to 1 MB and 1,000 CSV rows; creating one case from a CSV is limited to 12 rows. JSON handoffs must reference known profile assets and flows. Trusted profile files are never overwritten, and imports are simulator-only.
 
 Cases use dedicated MCP sessions, approval stores, and audit logs. A pending approval or an active AI run blocks switching. Approval fingerprints bind the case and environment workspace as well as the policy, target, and reviewed action. Existing pending approvals from versions before environment scoping must be requested again. The case picker rejects stale browser actions after a switch.
 
@@ -67,6 +67,8 @@ Cases use dedicated MCP sessions, approval stores, and audit logs. A pending app
 From **Open an incident**, use **Check Suricata alerts** when a live lab is connected. Bounded Response Agent reads the current alerts via MCP, groups repeated alerts by signature and lab destination, and links supported evidence to the configured live incident. A new group or imported SOC handoff is marked **Needs review**. Opening it changes the review state to **Opened**. Intake is on demand, and opening a case grants no action approval.
 
 In **Response and approvals**, the **Action timeline** shows recorded milestones from proposal and authorization through application, verification, or recovery. Newly executed actions record a baseline before applying the change and compare it with the verification probes afterward. A successful configuration write and successful verification appear separately. The card reports mission telemetry against the case's limit and shows whether other blocked paths remained blocked after recovery. Older executions show that baseline data is unavailable when it was never recorded.
+
+For an evidence-grounded recommendation through MCP, use `get_recommendation_brief`. It combines case findings and their flow references with matching event evidence, mission dependencies, health snapshot timestamps, open questions, and the existing policy-gated response options. It does not run active hostile-path probes, approve actions, or execute them.
 
 ### Add another environment
 

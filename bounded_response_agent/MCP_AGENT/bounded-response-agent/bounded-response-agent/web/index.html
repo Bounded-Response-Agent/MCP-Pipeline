@@ -59,10 +59,13 @@
       <div class="sectionhead"><h3>Incident intake</h3><button type="button" id="scan-intake" hidden>Check Suricata alerts</button></div>
       <div id="intake-queue"></div>
     </section>
-    <details><summary>Import a SOC handoff into the simulator</summary>
-      <p>Choose a simulator environment and paste JSON with case_id, title, summary, produced_by, and findings. References must match the selected environment inventory.</p>
-      <form id="case-import"><label>SOC handoff JSON<textarea name="incident" rows="6" maxlength="90000" required></textarea></label>
-      <button type="submit">Import incident</button></form>
+    <details><summary>Review an uploaded file for the simulator</summary>
+      <p>Choose a simulator environment and upload a CSV flow inventory or JSON SOC handoff. CSV headers must match the profile flow inventory. The preview compares input with simulator data; it does not verify a threat or change system state. Nothing is saved until you confirm.</p>
+      <form id="case-import">
+        <label>Flow inventory or SOC handoff<input name="file" type="file" accept=".csv,.json" required></label>
+        <div class="buttons"><button class="primary" id="preview-import" type="submit">Preview file</button><button id="confirm-import" type="button" hidden disabled>Confirm and create case</button></div>
+        <p id="import-preview-status" aria-live="polite"></p><pre id="import-preview" aria-live="polite"></pre>
+      </form>
     </details>
   </section>
   <div id="case-content" hidden>
@@ -70,9 +73,11 @@
     <div class="sectionhead"><div><div class="kicker">INCIDENT WORKFLOW</div><h2 id="workflow-title">Needs review</h2><small id="workflow-owner">Unassigned</small></div><div id="workflow-actions" class="buttons"></div></div>
     <p id="workflow-help"></p>
     <details id="workflow-details"><summary>Recovery, reports, and case history</summary>
-      <div id="linked-reports"></div><div id="workflow-risk"></div><div id="recovery-tasks"></div>
+      <h3>Recovery and retained controls</h3><div id="workflow-risk"></div><div id="recovery-tasks"></div>
       <form id="recovery-task-form" hidden><div class="form-grid"><label>Manual recovery task<input name="title" maxlength="300" required></label><label>Assigned to<select name="assignee"><option value="soc-watch">SOC watch</option><option value="ot-watch">Service owner</option></select></label></div><button type="submit">Add task</button></form>
-      <div id="workflow-confirmation"></div><div id="workflow-events"></div>
+      <div id="workflow-confirmation"></div>
+      <h3>Linked staff reports</h3><div id="linked-reports"></div>
+      <h3>Case history</h3><div id="workflow-events"></div>
     </details>
   </section>
   <section class="metrics" aria-label="Observed outcomes">

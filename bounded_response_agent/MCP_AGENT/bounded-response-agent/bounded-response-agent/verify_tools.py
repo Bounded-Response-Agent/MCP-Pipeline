@@ -17,6 +17,7 @@ from mcp.client.stdio import stdio_client
 FAILOVER = ["failover_to_backup:cooling_monitoring"]
 CALLS = [
     ("get_investigation_findings", {}),
+    ("get_recommendation_brief", {}),
     ("get_events", {"host": "ws-eng01", "severity": "high"}),
     ("get_events", {"source": "radar"}),
     ("get_response_policy", {"action": "isolate_endpoint"}),

@@ -9,19 +9,18 @@ from pathlib import Path
 
 import anyio
 import uvicorn
-from starlette.applications import Starlette
-from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, JSONResponse, Response
-from starlette.routing import Route
-
 from case_workspace import CaseCatalog
 from incident_intake import ingest_suricata, queue_entries, review
+from operator_console import add_reporter, authenticate, provision
 from response_activity import response_activity
-from operator_console import authenticate, provision, add_reporter
 from response_logic import ResponseError
-from user_access import Access, COOKIE
 from staff_reports import StaffReports
+from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Route
+from user_access import COOKIE, Access
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -165,6 +164,26 @@ async def conversation_export(request):
                                  "Content-Disposition": 'attachment; filename="bounded-response-conversation.json"'})
 
 
+def file_import_action(
+    catalog: CaseCatalog, operation: str, body: dict[str, object], user: dict[str, str]
+) -> JSONResponse:
+    if operation == "preview-import":
+        profile, mode = body.get("profile"), body.get("mode")
+        filename, content = body.get("filename"), body.get("content")
+        if (
+            not isinstance(profile, str)
+            or not isinstance(mode, str)
+            or not isinstance(filename, str)
+            or not isinstance(content, str)
+        ):
+            raise ResponseError("Provide the simulator profile, file name, and text content to preview.")
+        return JSONResponse(catalog.preview_upload(profile, mode, filename, content, user["identity"]))
+    preview_token = body.get("preview_token")
+    if not isinstance(preview_token, str):
+        raise ResponseError("Preview the file before confirming case creation.")
+    return JSONResponse(catalog.confirm_upload(preview_token, user["identity"]), status_code=201)
+
+
 async def queue(request):
     try:
         workspace = request.app.state.catalog.active
@@ -195,6 +214,10 @@ async def action(request):
         operation = request.path_params["operation"]
         catalog = request.app.state.catalog
         async with catalog.lock:
+            if operation in ("preview-import", "create-import-case", "import-case"):
+                if not isinstance(body, dict):
+                    raise ResponseError("The request body must be a JSON object.")
+                return file_import_action(catalog, operation, body, request.state.user)
             return await scoped_action(request, catalog, operation, body)
     except (ResponseError, KeyError, TypeError, ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -232,8 +255,6 @@ async def scoped_action(request, catalog, operation, body):
         if request.headers.get("x-case-scope", "") != (catalog.scope or ""):
             raise ResponseError("The active incident changed. Refresh before continuing.")
         return JSONResponse(await select_case(catalog, body["case"]))
-    if operation == "import-case":
-        return JSONResponse({"case": catalog.import_case(body["profile"], body["incident"])}, status_code=201)
     if operation == "scan-intake":
         workspace = catalog.items.get("live")
         if not workspace:

@@ -54,7 +54,12 @@ def ready():
     try:
         with urllib.request.urlopen(URL + "/api/dashboard", timeout=1) as response:
             body = json.load(response)
-            return "configured" in body and "operators_ready" in body
+            return (
+                isinstance(body, dict)
+                and isinstance(body.get("token"), str)
+                and isinstance(body.get("accounts_ready"), bool)
+                and isinstance(body.get("cases"), list)
+            )
     except (OSError, ValueError):
         return False
 

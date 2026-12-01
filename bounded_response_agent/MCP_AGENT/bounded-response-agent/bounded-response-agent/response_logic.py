@@ -636,9 +636,11 @@ class Scenario:
                     "gate_status": gate["gate_status"],
                     "explanation": gate["explanation"],
                     "reasoning": gate["reasoning"],
+                    "supporting_findings": gate["simulation"]["evidence"]["findings"],
                     "required_role": gate["simulation"]["approval_required"],
                     "disruption_rank": gate["simulation"]["disruption_rank"],
                     "predicted_state_changes": gate["simulation"]["predicted_state_changes"],
+                    "mission_impact": gate["simulation"]["mission_impact"],
                     "next_step": gate["next_step"],
                 }
             )
@@ -647,6 +649,107 @@ class Scenario:
             "source": "investigation_findings",
             "finding_summary": self.findings["summary"],
             "decisions": decisions,
+        }
+
+    def get_recommendation_brief(self, case_id: str | None = None) -> dict[str, Any]:
+        """Build a read-only incident brief from loaded evidence, inventory, and policy."""
+        findings = self.get_investigation_findings(case_id)
+        finding_rows = findings.get("findings", [])
+        mission_functions = self.get_mission_dependencies()
+        flow_ids = list(
+            dict.fromkeys(
+                [
+                    flow_id
+                    for finding in finding_rows
+                    for flow_id in finding.get("related_flows", [])
+                    if flow_id in self.flows
+                ]
+                + [
+                    flow_id
+                    for flow_id, flow in self.flows.items()
+                    if _true(flow["mission_critical"])
+                ]
+            )
+        )
+        flow_context = []
+        for flow_id in flow_ids:
+            flow = self.flows[flow_id]
+            related_findings = [
+                {
+                    "id": finding["id"],
+                    "claim": finding["claim"],
+                    "confidence": finding["confidence"],
+                    "evidence": finding["evidence"],
+                }
+                for finding in finding_rows
+                if flow_id in finding.get("related_flows", [])
+            ]
+            dependencies = [
+                {
+                    "function_id": dependency["function_id"],
+                    "role": dependency["role"],
+                    "note": dependency["note"],
+                }
+                for dependency in self.dependencies
+                if dependency["requires_type"] == "flow" and dependency["requires_id"] == flow_id
+            ]
+            matching_events = [
+                dict(event)
+                for event in self.events
+                if event["src"] == flow["src_host"]
+                and event["dst"] in (flow["dst_host"], flow["dst_ip"])
+                and event["dst_port"] == flow["dst_port"]
+            ]
+            flow_context.append(
+                {
+                    "flow": dict(flow),
+                    "related_findings": related_findings,
+                    "mission_dependencies": dependencies,
+                    "matching_events": matching_events,
+                }
+            )
+
+        mission_systems = {
+            dependency["requires_id"]
+            for item in mission_functions
+            for dependency in item["dependencies"]
+            if dependency["requires_type"] == "device"
+        }
+        mission_health = [
+            dict(row) for row in self.health if row["system"] in mission_systems
+        ]
+        live_alerts = findings.get("lab_alerts", [])
+        event_timestamps = [row["timestamp"] for row in self.events]
+        event_timestamps.extend(
+            alert["timestamp"] for alert in live_alerts if alert.get("timestamp")
+        )
+        health_timestamps = [row["timestamp"] for row in self.health]
+        response_assessment = self.evaluate_investigation_response(case_id)
+
+        return {
+            "case_id": findings["case_id"],
+            "title": findings.get("title"),
+            "summary": findings.get("summary"),
+            "findings": finding_rows,
+            "flows": flow_context,
+            "mission_functions": mission_functions,
+            "mission_health_snapshot": mission_health,
+            "live_alerts": live_alerts,
+            "response_decisions": response_assessment["decisions"],
+            "open_questions": findings.get("open_questions", []),
+            "source_timestamps": {
+                "findings_generated_at": findings.get("generated_at"),
+                "latest_event_at": max(event_timestamps, default=None),
+                "latest_health_at": max(health_timestamps, default=None),
+            },
+            "freshness_note": (
+                "Source timestamps show when records were generated; they do not prove "
+                "that scenario health or event data is current."
+            ),
+            "event_correlation_note": (
+                "Events are matched to flows by source, destination, and destination port; "
+                "event records do not include protocol."
+            ),
         }
 
     def threat_targets(self, field):
