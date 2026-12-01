@@ -49,6 +49,8 @@ This extends autonomous decision-making and execution after human authorization.
 
 After account setup and SOC / service-owner sign-in, Bounded Response Agent opens with **No active incident**. Select an environment and incident, then click **Open incident**. The reporter account opens its restricted reporting workspace instead.
 
+For defensive review of the shipboard OT flow inventory, see the [OT Flow Triage User Guide](./USER_GUIDE.md) and the [ot-flow-triage skill](./.github/skills/ot-flow-triage/SKILL.md). The v2 scenario files are reference inputs; the current server does not load `data/v2`.
+
 | Environment | Built-in case | Protected function | Live firewall |
 | --- | --- | --- | --- |
 | Shipboard OT | Engineering workstation compromise | Cooling telemetry, 120-second gap limit | nftables |
