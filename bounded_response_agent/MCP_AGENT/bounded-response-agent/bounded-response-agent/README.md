@@ -14,7 +14,7 @@ Recovery creates separate SOC and service-owner manual tasks; only each task's a
 
 Manual tasks record human statements; they do not perform or automatically verify malware removal or workstation rebuilding. Closure keeps containment controls in place and may record accepted remaining risk and assigned follow-up. New containment changes and rollback on closed cases are blocked by the response service, including through MCP; SOC must reopen the case first. Recovery allows separately authorized rollback, but new containment requires **Resume investigation**. An approver can withdraw an unused single-action approval; delegated approvals must be revoked through their parent plan.
 
-See **CLASS_DEMO.md** for a complete staff-report-to-closure walkthrough. Run **python -m unittest -v test_incident_workflow** for the real HTTP/MCP role and lifecycle regression. The existing **verify_case_workflow.py** also checks the authenticated browser AI loop against a scripted gateway; it does not require a paid model request.
+See **SUBMISSION.md** for the consolidated deliverables, sample inputs, repository link, and recording metadata; **USER_GUIDE.md** for setup and reproduction; **SOFTWARE_DESIGN.md** for architecture and MCP tool contracts; **DEMO_SCRIPT.md** for the 10–15 minute presenter walkthrough; and **CLASS_DEMO.md** for the full staff-report-to-closure exercise. The short automated clip is supplementary and does not meet the required recording duration. Run **python -m unittest -v test_incident_workflow** for the HTTP/MCP role and lifecycle regression. **verify_case_workflow.py** also checks the authenticated browser AI loop against a scripted gateway; it does not require a paid model request.
 
 ## Desktop application
 
@@ -49,7 +49,7 @@ This extends autonomous decision-making and execution after human authorization.
 
 After account setup and SOC / service-owner sign-in, Bounded Response Agent opens with **No active incident**. Select an environment and incident, then click **Open incident**. The reporter account opens its restricted reporting workspace instead.
 
-For defensive review of the shipboard OT flow inventory, see the [OT Flow Triage User Guide](./USER_GUIDE.md) and the [ot-flow-triage skill](./.github/skills/ot-flow-triage/SKILL.md). The v2 scenario files are reference inputs; the current server does not load `data/v2`.
+For defensive review of the shipboard OT flow inventory, see [USER_GUIDE.md](./USER_GUIDE.md) and the [ot-flow-triage skill](./.github/skills/ot-flow-triage/SKILL.md). The application loads the trusted Shipboard OT simulator profile from `data/v2`; a CSV supplied separately to the read-only skill does not replace or modify the application's active profile or policy.
 
 | Environment | Built-in case | Protected function | Live firewall |
 | --- | --- | --- | --- |

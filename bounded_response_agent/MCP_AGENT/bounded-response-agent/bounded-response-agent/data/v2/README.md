@@ -1,7 +1,8 @@
 # Scenario data v2 (shipboard cooling monitoring)
 
-Replaces the toy inventory with a model the response agent can reason about. The original
-`data/*.csv` files are untouched; the current `server.py` still reads those.
+Provides the Shipboard OT simulator profile used by the web application and MCP server.
+`profiles.py` registers `data/v2` as the `shipboard` profile. The original `data/*.csv`
+files remain for legacy demos and tests.
 
 | File | Role |
 | --- | --- |

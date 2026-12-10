@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import urllib.error
 import urllib.request
 from typing import Any
+from urllib.parse import urlsplit
 
 
 class ExternalEnvironmentError(Exception):
@@ -14,7 +16,7 @@ class ExternalEnvironmentError(Exception):
 
 
 class ExternalTestEnvironment:
-    """Call a REST environment only when it is explicitly marked as a test target."""
+    """Call an explicit test target over HTTPS, allowing HTTP only on loopback."""
 
     def __init__(self, base_url: str | None = None, token: str | None = None):
         self.base_url = (base_url or os.environ.get("BRA_EXTERNAL_BASE_URL") or "").rstrip("/")
@@ -25,6 +27,34 @@ class ExternalTestEnvironment:
             raise ExternalEnvironmentError("External execution requires BRA_ENVIRONMENT=test.")
         if not self.base_url:
             raise ExternalEnvironmentError("BRA_EXTERNAL_BASE_URL is required for external execution.")
+        try:
+            parsed_url = urlsplit(self.base_url)
+            port = parsed_url.port
+            hostname = parsed_url.hostname
+        except ValueError as exc:
+            raise ExternalEnvironmentError("BRA_EXTERNAL_BASE_URL must be a valid absolute HTTP(S) URL.") from exc
+        if (
+            parsed_url.scheme not in ("http", "https")
+            or not hostname
+            or port == 0
+            or parsed_url.username is not None
+            or parsed_url.password is not None
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise ExternalEnvironmentError(
+                "BRA_EXTERNAL_BASE_URL must be an absolute HTTP(S) URL without credentials, query, or fragment."
+            )
+        is_loopback = hostname.rstrip(".").lower() == "localhost"
+        if not is_loopback:
+            try:
+                is_loopback = ipaddress.ip_address(hostname).is_loopback
+            except ValueError:
+                is_loopback = False
+        if parsed_url.scheme != "https" and not (parsed_url.scheme == "http" and is_loopback):
+            raise ExternalEnvironmentError("External test environment URLs must use HTTPS, except for loopback HTTP.")
+        if not is_loopback and not self.token:
+            raise ExternalEnvironmentError("BRA_EXTERNAL_TOKEN is required for non-loopback external targets.")
 
     def _request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
